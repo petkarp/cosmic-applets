@@ -56,7 +56,13 @@ use sctk::{
     activation::{ActivationHandler, ActivationState},
     registry::{ProvidesRegistryState, RegistryState},
 };
+mod peek;
 struct AppData {
+    compositor: Option<sctk::compositor::CompositorState>,
+    layer_shell: Option<sctk::shell::wlr_layer::LayerShell>,
+    target: Option<peek::Target>,
+    snapshot: Option<peek::Snapshot>,
+    peek_tx: calloop::channel::Sender<peek::ResultImage>,
     captures: Vec<(ExtForeignToplevelHandleV1, std::sync::Weak<()>)>,
     exit: bool,
     tx: UnboundedSender<WaylandUpdate>,
@@ -100,6 +106,7 @@ impl OutputHandler for AppData {
         _qh: &QueueHandle<Self>,
         output: wl_output::WlOutput,
     ) {
+        self.dismiss_output(&output);
         if let Some(info) = self.output_state.info(&output) {
             let _ = self
                 .tx
@@ -113,6 +120,7 @@ impl OutputHandler for AppData {
         _qh: &QueueHandle<Self>,
         output: wl_output::WlOutput,
     ) {
+        self.dismiss_output(&output);
         let _ = self
             .tx
             .unbounded_send(WaylandUpdate::Output(OutputUpdate::Remove(output)));
@@ -494,6 +502,12 @@ impl AppData {
         let token = std::sync::Arc::new(());
         self.captures
             .push((handle.clone(), std::sync::Arc::downgrade(&token)));
+        // Reuse the next thumbnail capture. Never poll a second full-size stream.
+        let peek = self
+            .target
+            .as_ref()
+            .filter(|t| t.handle == handle && Arc::strong_count(&t.ticket) == 1)
+            .map(|t| (t.ticket.clone(), t.bounds, self.peek_tx.clone()));
         let tx = self.tx.clone();
         let capture_data = CaptureData {
             qh: self.queue_handle.clone(),
@@ -517,6 +531,19 @@ impl AppData {
                     return;
                 };
 
+                if let Some((ticket, (w, h), sender)) = peek
+                    && Arc::strong_count(&ticket) > 1
+                {
+                    let scale = (w as f64 / img.width() as f64)
+                        .min(h as f64 / img.height() as f64)
+                        .min(1.);
+                    let large = image::imageops::thumbnail(
+                        &img,
+                        ((img.width() as f64 * scale) as u32).max(1),
+                        ((img.height() as f64 * scale) as u32).max(1),
+                    );
+                    let _ = sender.send((ticket, large));
+                }
                 // resize to 256x256
                 let max = img.width().max(img.height());
                 let ratio = max as f32 / 256.0;
@@ -634,6 +661,7 @@ pub(crate) fn wayland_handler(
     if handle
         .insert_source(rx, |event, (), state| match event {
             calloop::channel::Event::Msg(req) => match req {
+                WaylandRequest::Peek(request) => state.select_peek(request),
                 WaylandRequest::Screencopy(handle) => {
                     state.send_image(handle.clone());
                 }
@@ -702,7 +730,20 @@ pub(crate) fn wayland_handler(
     }
     let registry_state = RegistryState::new(&globals);
 
+    let (peek_tx, peek_rx) = calloop::channel::channel();
+    handle
+        .insert_source(peek_rx, |event, (), state| {
+            if let calloop::channel::Event::Msg(result) = event {
+                state.display_peek(result);
+            }
+        })
+        .map_err(|e| e.error)?;
     let mut app_data = AppData {
+        compositor: sctk::compositor::CompositorState::bind(&globals, &qh).ok(),
+        layer_shell: sctk::shell::wlr_layer::LayerShell::bind(&globals, &qh).ok(),
+        peek_tx,
+        target: None,
+        snapshot: None,
         captures: Vec::new(),
         exit: false,
         tx,

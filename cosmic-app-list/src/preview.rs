@@ -165,3 +165,26 @@ mod tests {
         assert_eq!(m.amount, 0.);
     }
 }
+
+pub fn peek_delay() -> Option<u64> {
+    let path = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|p| !p.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))
+        })?;
+    parse_delay(&std::fs::read_to_string(path.join("cosmic-slop/peek_ms")).unwrap_or_default())
+}
+
+fn parse_delay(value: &str) -> Option<u64> {
+    let ms = value.trim().parse::<u64>().unwrap_or(350);
+    (ms > 0).then_some(ms.clamp(100, 2000))
+}
+
+#[test]
+fn peek_can_be_disabled_or_delayed() {
+    assert_eq!(parse_delay("0\n"), None);
+    assert_eq!(parse_delay("500"), Some(500));
+    assert_eq!(parse_delay("bad"), Some(350));
+    assert_eq!(parse_delay("9999"), Some(2000));
+}

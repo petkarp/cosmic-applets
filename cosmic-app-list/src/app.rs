@@ -386,6 +386,8 @@ pub struct CosmicAppList {
     core: cosmic::app::Core,
     popup: Option<Popup>,
     pointer: preview::Pointer,
+    peek: Option<ExtForeignToplevelHandleV1>,
+    peek_generation: u64,
     item_ctr: u32,
     desktop_entries: Vec<DesktopEntry>,
     active_list: Vec<DockItem>,
@@ -420,6 +422,8 @@ pub enum Message {
     Popup(u32, window::Id),
     Pressed(window::Id),
     IconEntered(u32),
+    OverThumbnail(ExtForeignToplevelHandleV1, bool),
+    ShowPeek(u64),
     IconLeft(u32),
     ShowPreview(u32, u64),
     PreviewPointer(window::Id, bool),
@@ -521,10 +525,15 @@ fn toplevel_button<'a>(
         .padding(4)
         .selected(is_focused);
 
-    hover(thumbnail, close_button_overlay)
-        .apply(mouse_area)
-        .on_middle_press(Message::CloseToplevel(handle))
-        .apply(Element::from)
+    let area = mouse_area(hover(thumbnail, close_button_overlay))
+        .on_middle_press(Message::CloseToplevel(handle.clone()));
+    if motion.is_some() {
+        area.on_exit(Message::OverThumbnail(handle.clone(), false))
+            .on_move(move |_| Message::OverThumbnail(handle.clone(), true))
+            .into()
+    } else {
+        area.into()
+    }
 }
 
 fn window_menu_style(selected: bool) -> cosmic::theme::Button {
@@ -639,6 +648,15 @@ fn later(ms: u64, message: Message) -> app::Task<Message> {
 }
 
 impl CosmicAppList {
+    fn clear_peek(&mut self) {
+        if self.peek.take().is_some() {
+            self.peek_generation += 1;
+            if let Some(tx) = &self.wayland_sender {
+                let _ = tx.send(WaylandRequest::Peek(None));
+            }
+        }
+    }
+
     fn hovering(&self) -> bool {
         self.popup.as_ref().is_some_and(|p| p.motion.is_some())
     }
@@ -834,6 +852,7 @@ impl CosmicAppList {
 
     /// Close any open popups.
     fn close_popups(&mut self) -> Task<cosmic::Action<Message>> {
+        self.clear_peek();
         let mut commands = Vec::new();
         if let Some(popup) = self.popup.take() {
             commands.push(destroy_popup(popup.id));
@@ -1034,6 +1053,16 @@ impl cosmic::Application for CosmicAppList {
     }
 
     fn update(&mut self, message: Self::Message) -> app::Task<Self::Message> {
+        if matches!(
+            &message,
+            Message::Activate(_)
+                | Message::CloseToplevel(_)
+                | Message::ClosePopup
+                | Message::IconEntered(_)
+        ) || matches!(&message,Message::CloseRequested(id) if self.popup.as_ref().is_some_and(|p|p.id==*id))
+        {
+            self.clear_peek();
+        }
         // A hover popup never grabs input. Let ordinary clicks and drags through.
         if matches!(
             &message,
@@ -1053,6 +1082,31 @@ impl cosmic::Application for CosmicAppList {
             }
         }
         match message {
+            Message::OverThumbnail(handle, inside) => {
+                if !inside {
+                    if self.peek.as_ref() == Some(&handle) {
+                        self.clear_peek();
+                    }
+                } else if self.hovering() && self.peek.as_ref() != Some(&handle) {
+                    self.clear_peek();
+                    self.peek_generation += 1;
+                    self.peek = Some(handle);
+                    if let Some(ms) = preview::peek_delay() {
+                        return later(ms, Message::ShowPeek(self.peek_generation));
+                    }
+                }
+            }
+            Message::ShowPeek(generation) => {
+                if self.hovering()
+                    && generation == self.peek_generation
+                    && let (Some(tx), Some(handle)) = (&self.wayland_sender, &self.peek)
+                {
+                    let _ = tx.send(WaylandRequest::Peek(Some((
+                        handle.clone(),
+                        self.core.applet.output_name.clone(),
+                    ))));
+                }
+            }
             Message::IconEntered(id) => {
                 if self.pointer.icon() == Some(id) {
                     return Task::none();
@@ -1095,6 +1149,9 @@ impl cosmic::Application for CosmicAppList {
                     .as_ref()
                     .is_some_and(|p| p.id == id && p.motion.is_some())
                 {
+                    if !inside {
+                        self.clear_peek();
+                    }
                     self.pointer.popup(inside, Instant::now());
                 }
             }
@@ -1511,6 +1568,9 @@ impl cosmic::Application for CosmicAppList {
                             }
                         }
                         ToplevelUpdate::Remove(handle) => {
+                            if self.peek.as_ref() == Some(&handle) {
+                                self.clear_peek();
+                            }
                             for t in self
                                 .active_list
                                 .iter_mut()

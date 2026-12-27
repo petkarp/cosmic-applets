@@ -140,6 +140,7 @@ pub enum OutputUpdate {
 
 #[derive(Clone, Debug)]
 pub enum WaylandRequest {
+    Peek(Option<(ExtForeignToplevelHandleV1, String)>),
     Toplevel(ToplevelRequest),
     TokenRequest {
         entry: Arc<DesktopEntry>,
