@@ -258,16 +258,23 @@ impl DockItem {
             }
         };
 
+        let image = cosmic_icon.clone().into();
+        let image = if interaction_enabled && applet.panel_type == cosmic::applet::PanelType::Dock {
+            crate::magnify::wrap(image, applet)
+        } else {
+            image
+        };
+
         let icon_wrapper: Element<_> = match applet.anchor {
             PanelAnchor::Left => row([
                 indicator.into(),
                 horizontal_space().width(Length::Fixed(1.0)).into(),
-                cosmic_icon.clone().into(),
+                image,
             ])
             .align_y(Alignment::Center)
             .into(),
             PanelAnchor::Right => row([
-                cosmic_icon.clone().into(),
+                image,
                 horizontal_space().width(Length::Fixed(1.0)).into(),
                 indicator.into(),
             ])
@@ -276,12 +283,12 @@ impl DockItem {
             PanelAnchor::Top => column([
                 indicator.into(),
                 vertical_space().height(Length::Fixed(1.0)).into(),
-                cosmic_icon.clone().into(),
+                image,
             ])
             .align_x(Alignment::Center)
             .into(),
             PanelAnchor::Bottom => column([
-                cosmic_icon.clone().into(),
+                image,
                 vertical_space().height(Length::Fixed(1.0)).into(),
                 indicator.into(),
             ])

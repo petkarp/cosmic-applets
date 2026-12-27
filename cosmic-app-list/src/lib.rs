@@ -3,6 +3,7 @@
 
 mod app;
 mod localize;
+mod magnify;
 mod wayland_handler;
 mod wayland_subscription;
 
