@@ -4,6 +4,7 @@
 mod app;
 mod localize;
 mod magnify;
+mod preview;
 mod wayland_handler;
 mod wayland_subscription;
 

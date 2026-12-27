@@ -57,6 +57,7 @@ use sctk::{
     registry::{ProvidesRegistryState, RegistryState},
 };
 struct AppData {
+    captures: Vec<(ExtForeignToplevelHandleV1, std::sync::Weak<()>)>,
     exit: bool,
     tx: UnboundedSender<WaylandUpdate>,
     conn: Connection,
@@ -484,7 +485,15 @@ impl AppData {
             .clone()
     }
 
-    fn send_image(&self, handle: ExtForeignToplevelHandleV1) {
+    fn send_image(&mut self, handle: ExtForeignToplevelHandleV1) {
+        // Slow or unavailable clients must never accumulate capture workers.
+        self.captures.retain(|(_, token)| token.strong_count() != 0);
+        if self.captures.iter().any(|(h, _)| h == &handle) {
+            return;
+        }
+        let token = std::sync::Arc::new(());
+        self.captures
+            .push((handle.clone(), std::sync::Arc::downgrade(&token)));
         let tx = self.tx.clone();
         let capture_data = CaptureData {
             qh: self.queue_handle.clone(),
@@ -493,6 +502,7 @@ impl AppData {
             capturer: self.screencopy_state.capturer().clone(),
         };
         std::thread::spawn(move || {
+            let _capture = token;
             let name = c"app-list-screencopy";
             let Ok(fd) = rustix::fs::memfd_create(name, rustix::fs::MemfdFlags::CLOEXEC) else {
                 tracing::error!("Failed to get fd for capture");
@@ -519,7 +529,7 @@ impl AppData {
                         &img,
                         new_width as u32,
                         new_height as u32,
-                        image::imageops::FilterType::Lanczos3,
+                        image::imageops::FilterType::Triangle,
                     )
                 } else {
                     img
@@ -693,6 +703,7 @@ pub(crate) fn wayland_handler(
     let registry_state = RegistryState::new(&globals);
 
     let mut app_data = AppData {
+        captures: Vec::new(),
         exit: false,
         tx,
         conn,
